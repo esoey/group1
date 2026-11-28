@@ -143,7 +143,7 @@ def get_coordinates(stadium, country = None):
 
 
 def geolocate(query):
-    """En eller annen docstring"""
+    """TODO: fyll inn emil"""
     try:
         location = geocode(query, timeout=10)
     except GeocoderServiceError as e:
