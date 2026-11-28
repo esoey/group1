@@ -9,8 +9,7 @@ def bronze(category: str = None):
     print("="*60)
     print("-"*3, " Bronze Layer ", "-"*3)
     print("="*60)
-    print("Initializing spark.")
-    pipeline.create_spark_session()
+
     categories = ["competitions", "matches", "events"]
 
     if category is None:
@@ -57,12 +56,9 @@ def silver():
     print("="*60)
     print("-"*3, " Silver Layer ", "-"*3)
     print("="*60)
-    print("Initializing spark.")
-    pipeline.create_spark_session()
 
-    # Matches
     print("Loading Bronze data for matches.")
-    matches_df = pipeline.load_silver_input("matches")
+    matches_df = pipeline.load_parquet("matches")
 
     print("Filtering La Liga matches.")
     laliga_matches = matches_df.filter(
@@ -75,9 +71,8 @@ def silver():
     print("Transforming matches.")
     silver_matches = pipeline.transform_matches(valid_matches)
 
-    # Events
     print("Loading Bronze data for events.")
-    events_df = pipeline.load_silver_input("events")
+    events_df = pipeline.load_parquet("events")
 
     print("Filtering La Liga events.")
     laliga_events = events_df.join(
@@ -94,9 +89,8 @@ def silver():
     print("Transforming events.")
     silver_events = pipeline.transform_events(valid_events)
 
-    # Weather
     print("Loading Bronze data for weather.")
-    weather_df = pipeline.load_silver_input("weather")
+    weather_df = pipeline.load_parquet("weather")
 
     print("Filtering La Liga weather data.")
     laliga_weather = weather_df.join(
@@ -115,7 +109,6 @@ def silver():
         valid_weather, silver_matches
     )
 
-    # Join weather with matches
     print("Joining weather data with matches.")
     silver_matches_weather = silver_matches.join(
         silver_weather,
@@ -126,7 +119,6 @@ def silver():
     print("Number of matches before join:", silver_matches.count())
     print("Number of matches after join:", silver_matches_weather.count())
     
-    # Save Silver data
     print("Saving matches to Parquet.")
     pipeline.save_silver_data(silver_matches_weather, "matches")
     print("Finished saving data to Parquet for matches.")
@@ -164,8 +156,6 @@ def gold():
     print("="*60)
     print("-"*3, " Gold Layer ", "-"*3)
     print("="*60)
-    print("Initializing spark.")
-    pipeline.create_spark_session()
 
     print("Loading Silver data.")
     silver_matches = pipeline.load_gold_input("matches")
@@ -206,6 +196,17 @@ def gold():
 
 #endregion
 
-bronze()
-silver()
-gold()
+def main():
+    print("Initializing spark.")
+    pipeline.create_spark_session()
+
+    try:
+        bronze()
+        silver()
+        gold()
+    finally:
+        pipeline.stop_spark_session()
+
+
+if __name__ == "__main__":
+    main()
