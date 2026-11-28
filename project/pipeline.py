@@ -113,6 +113,7 @@ class Pipeline:
         distinct_df = match_df.select(col("match_id"), col("stadium.name").alias("stadium"), col("stadium.country.name").alias("country"), col("match_date"))
         
         weather = []
+        station_cache = {}
 
         for row in distinct_df.collect():
             try:
@@ -125,26 +126,31 @@ class Pipeline:
 
             lat, long = coordinates
 
-            POINT = ms.Point(lat, long)
-            # station = ms.stations.nearby(POINT, limit=1).index[0]
-            
-            #Forslag: legge til dette og fjerne linja over slik at vi ikke får index error hvis meteostat ikke returner en værstasjon
-            stations = ms.stations.nearby(POINT, limit=1)
+            # cache nearby weather stations for each location
+            if coordinates not in station_cache:
+                POINT = ms.Point(lat, long)
+                station_cache[coordinates] = ms.stations.nearby(POINT, limit=3)
+
+            stations = station_cache[coordinates]
             
             if stations.empty:
                 logger.warning(f"No weather station found for {row['stadium']} in {row['country']}.")
                 continue   
-
-            station = stations.index[0] 
-            #Forslag slutt
             
             match_date =  datetime.strptime(row["match_date"], "%Y-%m-%d")
             start = match_date + timedelta(hours=12)
             end = match_date + timedelta(hours=24)
 
-            w = ms.hourly(station, start, end).fetch()
-            if w is None: # Meaning the weather station has no data for that time-slot
-                # TODO: Figure out if we should log it or quarantine it?
+            # Try nearby weather stations until data is found
+            w = None
+
+            for station in stations.index:
+                w = ms.hourly(station, start, end).fetch()
+
+                if w is not None and not w.empty:
+                    break
+
+            if w is None or w.empty:
                 continue
 
             w["match_id"] = row["match_id"]
@@ -152,6 +158,11 @@ class Pipeline:
 
         weather = pd.concat(weather).reset_index()
         weather["time"] = pd.to_datetime(weather["time"], utc=True)
+        
+        # conversion of unsigned integers to Spark-compatible data types
+        for column in weather.select_dtypes(include=["unsignedinteger"]).columns:
+            weather[column] = weather[column].astype("Float64")
+        
         weather_df = self.spark.createDataFrame(weather)
         weather_df = weather_df.withColumn("ingest_date", to_date(current_timestamp()))
         weather_df = weather_df.withColumn("ingest_time", current_timestamp())
@@ -503,3 +514,214 @@ class Pipeline:
 
         logger.info(f"Finished saving Silver data for {category}.")
     #endregion
+
+    #region Gold Layer
+    
+    def load_gold_input(self, category: str):
+        logger.info(f"Loading Silver data for {category}.")
+
+        df = self.spark.read.parquet(f"{self.silver_dir}/{category}")
+
+        return df
+
+
+    def create_match_stats(self, silver_matches: DataFrame, silver_events: DataFrame):
+        logger.info("Creating Gold match statistics.")
+
+        is_pass = col("event_type") == "Pass"
+        is_shot = col("event_type") == "Shot"
+        is_foul = col("event_type") == "Foul Committed"
+
+        pass_outcome = col("pass.outcome.name")
+        card_type = col("foul_committed.card.name")
+
+        valid_pass = is_pass & (
+            pass_outcome.isNull() |
+            pass_outcome.isin("Out", "Incomplete", "Pass Offside")
+        )
+
+        # aggregation of event stats per match
+        match_stats = silver_events.groupBy("match_id").agg(
+            count(when(is_pass, 1)).alias("total_passes"),
+            count(when(valid_pass, 1)).alias("valid_passes"),
+            count(when(is_pass & pass_outcome.isNull(), 1)).alias("completed_passes"),
+            avg(when(is_pass, col("pass.length"))).alias("avg_pass_length"),
+            count(when(is_pass & (col("pass.height.name") == "High Pass"), 1)).alias("high_passes"),
+            count(when(is_pass & (col("pass.cross") == True), 1)).alias("total_crosses"),
+            count(when(is_shot, 1)).alias("total_shots"),
+            spark_sum(when(is_shot, col("shot.statsbomb_xg"))).alias("total_xg"),
+            count(when(is_foul, 1)).alias("total_fouls"),
+            count(when(is_foul & (card_type == "Yellow Card"), 1)).alias("yellow_cards"),
+            count(when(is_foul & (card_type == "Second Yellow"), 1)).alias("second_yellow_cards"),
+            count(when(is_foul & (card_type == "Red Card"), 1)).alias("red_cards")
+        )
+
+        # calculation match stats
+        match_stats = match_stats.withColumn("pass_accuracy", when(col("valid_passes") > 0, col("completed_passes") / col("valid_passes") * 100)
+        ).withColumn("high_pass_percentage", when(col("total_passes") > 0, col("high_passes") / col("total_passes") * 100)
+        ).withColumn("total_yellow_cards", col("yellow_cards") + col("second_yellow_cards")
+        ).withColumn("total_red_cards", col("red_cards") + col("second_yellow_cards")
+        ).withColumn("card_percentage", when(col("total_fouls") > 0, (col("yellow_cards") + col("second_yellow_cards") + col("red_cards")) / col("total_fouls") * 100))
+
+        # combining match stats with match and weather data
+        gold_match_stats = silver_matches.join(
+            match_stats,
+            on="match_id",
+            how="left"
+        ).withColumn("total_goals", col("home_score") + col("away_score"))
+
+        return gold_match_stats
+
+
+    def create_team_stats(self, silver_matches: DataFrame, silver_events: DataFrame):
+        logger.info("Creating Gold team statistics.")
+
+        is_pass = col("event_type") == "Pass"
+        pass_outcome = col("pass.outcome.name")
+
+        valid_pass = is_pass & (pass_outcome.isNull() | pass_outcome.isin("Out", "Incomplete", "Pass Offside"))
+
+        # aggregation of passing stats per team per match
+        team_stats = silver_events.filter(is_pass).groupBy("match_id", "team").agg(
+            count("*").alias("total_passes"),
+            count(when(valid_pass, 1)).alias("valid_passes"),
+            count(when(pass_outcome.isNull(), 1)).alias("completed_passes"),
+            avg("pass.length").alias("avg_pass_length"),
+            count(when(col("pass.height.name") == "High Pass", 1)).alias("high_passes"),
+            count(when(col("pass.cross") == True, 1)).alias("total_crosses")
+        )
+
+        # calculations team stats
+        team_stats = team_stats.withColumn("pass_accuracy", when(col("valid_passes") > 0, col("completed_passes") / col("valid_passes") * 100)
+        ).withColumn("high_pass_percentage", col("high_passes") / col("total_passes") * 100)
+
+        # combining the team stats with match and weather data
+        gold_team_stats = team_stats.join(
+            silver_matches.select(
+                "match_id",
+                "season",
+                "match_date",
+                "stadium",
+                "avg_temp",
+                "avg_rel_humidity",
+                "avg_wind_speed",
+                "total_precipitation"
+            ),
+            on="match_id",
+            how="left"
+        )
+
+        return gold_team_stats
+
+
+    def categorize_weather(self, df: DataFrame):
+        logger.info("Categorizing weather conditions.")
+
+        return df.withColumn("temperature_category", when(col("avg_temp") < 10, "Cold")
+            .when(col("avg_temp") <= 20, "Moderate")
+            .when(col("avg_temp") > 20, "Warm")
+        ).withColumn("humidity_category", when(col("avg_rel_humidity") < 60, "Low")
+            .when(col("avg_rel_humidity") <= 80, "Moderate")
+            .when(col("avg_rel_humidity") > 80, "High")
+        ).withColumn("wind_category", when(col("avg_wind_speed") < 8, "Low")
+            .when(col("avg_wind_speed") <= 18, "Moderate")
+            .when(col("avg_wind_speed") > 18, "High")
+        )
+
+
+    def aggregate_football_analytics(self, df: DataFrame, weather_category: str):
+        logger.info(f"Aggregating football analytics for {weather_category}.")
+
+        return df.filter(col(weather_category).isNotNull()).groupBy("team", weather_category).agg(
+            count("*").alias("matches"),
+            avg("pass_accuracy").alias("avg_pass_accuracy"),
+            avg("avg_pass_length").alias("avg_pass_length"),
+            avg("high_pass_percentage").alias("avg_high_pass_percentage"),
+            avg("total_passes").alias("avg_passes"),
+            avg("total_crosses").alias("avg_crosses")
+        ).withColumn("sufficient_sample", col("matches") >= 5)
+
+
+    def categorize_match_result(self, df: DataFrame):
+        logger.info("Categorizing match results.")
+
+        return df.withColumn("match_result", when(col("home_score") > col("away_score"), "Home Win")
+            .when(col("home_score") < col("away_score"), "Away Win")
+            .otherwise("Draw")
+        )
+
+
+    def aggregate_match_outcomes(self, df: DataFrame, weather_category: str):
+        logger.info(f"Aggregating match outcomes for {weather_category}.")
+
+        return df.filter(col(weather_category).isNotNull()).groupBy(weather_category).agg(
+            count("*").alias("matches"),
+            avg("total_goals").alias("avg_goals"),
+            avg("total_shots").alias("avg_shots"),
+            avg("total_xg").alias("avg_xg"),
+            count(when(col("match_result") == "Home Win", 1)).alias("home_wins"),
+            count(when(col("match_result") == "Away Win", 1)).alias("away_wins"),
+            count(when(col("match_result") == "Draw", 1)).alias("draws")
+        ).withColumn("home_win_percentage", col("home_wins") / col("matches") * 100
+        ).withColumn("away_win_percentage", col("away_wins") / col("matches") * 100
+        ).withColumn("draw_percentage", col("draws") / col("matches") * 100)
+
+
+    def aggregate_referee_decisions(self, df: DataFrame, weather_category: str):
+        logger.info(f"Aggregating referee decisions for {weather_category}.")
+
+        return df.filter(col(weather_category).isNotNull()).groupBy(weather_category).agg(
+            count("*").alias("matches"),
+            avg("total_fouls").alias("avg_fouls"),
+            avg("total_yellow_cards").alias("avg_yellow_cards"),
+            avg("total_red_cards").alias("avg_red_cards"),
+            avg("card_percentage").alias("avg_card_percentage")
+        )
+
+
+    def aggregate_stadium_weather(self, silver_matches: DataFrame):
+        logger.info("Aggregating stadium weather statistics.")
+
+        stadium_weather = silver_matches.groupBy("stadium").agg(
+            count("*").alias("total_matches"),
+            count("avg_temp").alias("matches_with_temperature"),
+            count("avg_rel_humidity").alias("matches_with_humidity"),
+            count("avg_wind_speed").alias("matches_with_wind"),
+            avg("avg_temp").alias("avg_temperature"),
+            spark_min("avg_temp").alias("min_temperature"),
+            spark_max("avg_temp").alias("max_temperature"),
+            avg("avg_rel_humidity").alias("avg_humidity"),
+            avg("avg_wind_speed").alias("avg_wind_speed"),
+            spark_max("avg_wind_speed").alias("max_wind_speed"),
+            count(when(col("avg_temp") < 10, 1)).alias("cold_matches"),
+            count(when(col("avg_temp") > 20, 1)).alias("warm_matches"),
+            count(when(col("avg_rel_humidity") > 80, 1)).alias("high_humidity_matches"),
+            count(when(col("avg_wind_speed") > 18, 1)).alias("high_wind_matches")
+        )
+
+        # calculation of weather coverage
+        stadium_weather = stadium_weather.withColumn("temperature_coverage", col("matches_with_temperature") / col("total_matches") * 100
+        ).withColumn("humidity_coverage", col("matches_with_humidity") / col("total_matches") * 100
+        ).withColumn("wind_coverage", col("matches_with_wind") / col("total_matches") * 100)
+
+        # calculation of percentages based on available weather data
+        stadium_weather = stadium_weather.withColumn("cold_percentage", when(col("matches_with_temperature") > 0,
+                col("cold_matches") / col("matches_with_temperature") * 100)
+        ).withColumn("warm_percentage", when(col("matches_with_temperature") > 0,
+                col("warm_matches") / col("matches_with_temperature") * 100)
+        ).withColumn("high_humidity_percentage", when(col("matches_with_humidity") > 0,
+                col("high_humidity_matches") / col("matches_with_humidity") * 100)
+        ).withColumn("high_wind_percentage", when(col("matches_with_wind") > 0,
+                col("high_wind_matches") / col("matches_with_wind") * 100))
+
+        return stadium_weather
+
+
+    def save_gold_data(self, df: DataFrame, category: str):
+        logger.info(f"Writing Gold data to Parquet for {category}.")
+
+        df.write.mode("overwrite").parquet(f"{self.gold_dir}/{category}")
+
+        logger.info(f"Finished saving Gold data for {category}.")
+
+    #endregion  

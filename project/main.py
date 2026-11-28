@@ -157,5 +157,55 @@ def silver():
     print("="*60)
 #endregion
 
+
+#region Gold
+
+def gold():
+    print("="*60)
+    print("-"*3, " Gold Layer ", "-"*3)
+    print("="*60)
+    print("Initializing spark.")
+    pipeline.create_spark_session()
+
+    print("Loading Silver data.")
+    silver_matches = pipeline.load_gold_input("matches")
+    silver_events = pipeline.load_gold_input("events")
+
+    print("Creating match and team statistics.")
+    gold_match_stats = pipeline.create_match_stats(silver_matches, silver_events)
+
+    gold_team_stats = pipeline.create_team_stats(silver_matches, silver_events)
+
+    gold_match_stats = pipeline.categorize_match_result(gold_match_stats)
+    gold_match_stats = pipeline.categorize_weather(gold_match_stats)
+    gold_team_stats = pipeline.categorize_weather(gold_team_stats)
+
+    gold_datasets = {
+        "match_stats": gold_match_stats,
+        "team_stats": gold_team_stats
+    }
+
+    for weather in ["temperature", "humidity", "wind"]:
+        weather_category = f"{weather}_category"
+
+        gold_datasets[f"football_{weather}"] = (pipeline.aggregate_football_analytics(gold_team_stats, weather_category))
+
+        gold_datasets[f"outcome_{weather}"] = (pipeline.aggregate_match_outcomes(gold_match_stats, weather_category))
+
+        gold_datasets[f"referee_{weather}"] = (pipeline.aggregate_referee_decisions(gold_match_stats, weather_category))
+
+    gold_datasets["stadium_weather"] = (pipeline.aggregate_stadium_weather(silver_matches))
+
+    for name, df in gold_datasets.items():
+        print(f"Saving {name} to Parquet.")
+        pipeline.save_gold_data(df, name)
+
+    print("="*60)
+    print("Finished processing Gold Layer.")
+    print("="*60)
+
+#endregion
+
 bronze()
 silver()
+gold()
