@@ -22,6 +22,7 @@ try:
         countDistinct, collect_list, first, input_file_name,
         regexp_extract, current_timestamp
     )
+    from pyspark.errors import AnalysisException
 
 except ImportError as e:
     logger.error(f"PySpark import failed: {e}")
@@ -30,6 +31,7 @@ except ImportError as e:
 
 try:
     import meteostat as ms
+    logging.getLogger("meteostat").setLevel(logging.WARNING)
 except ImportError as e:
     logger.error(f"Meteostat weather data import failed: {e}")
     logger.error("Please install Meteostat: pip install meteostat")
@@ -69,11 +71,20 @@ class Pipeline:
 
 
     def create_spark_session(self):
-        """Create and configure Spark session."""
-        logger.info("Creating Spark session...")
+        """Create and configure the Spark session, or reuse the existing one."""
+        if getattr(self, "spark", None) is not None:
+            return self.spark
 
+        logger.info("Creating Spark session...")
         self.spark = initialize_spark()
         self.spark.conf.set("spark.sql.sources.partitionOverwriteMode", "dynamic")
+
+
+    def stop_spark_session(self):
+        """Stop the Spark session."""
+        if getattr(self, "spark", None) is not None:
+            self.spark.stop()
+            self.spark = None
 
     #region Bronze Layer
     def ingest_data(self, category: str):
@@ -99,6 +110,20 @@ class Pipeline:
         return df
 
 
+    def load_weather_cache(self):
+        """Load weather dataframe and creates a cache that looks up weather based on match id."""
+        try:
+            cached = self.load_parquet("weather")
+        except AnalysisException:
+            logger.info("Weather cache is empty.")
+            return {}
+
+        cached_pdf = cached.drop("ingest_date", "ingest_time").toPandas()
+        logger.info(f"Loaded cached weather for {cached_pdf['match_id'].nunique()} matches.")
+        return {match_id: group for match_id, group in cached_pdf.groupby("match_id")}
+
+
+
     def fetch_weather_data(self, match_df: DataFrame) -> DataFrame:
         """
         Fetches weather data from the nearest weather station for the different stadiums.
@@ -113,8 +138,17 @@ class Pipeline:
         distinct_df = match_df.select(col("match_id"), col("stadium.name").alias("stadium"), col("stadium.country.name").alias("country"), col("match_date"))
         
         weather = []
+        weather_cache = self.load_weather_cache()
+        cached_hits = 0
 
         for row in distinct_df.collect():
+            if weather_cache is not None:
+                hit = weather_cache.get(row["match_id"])
+                if hit is not None:
+                    weather.append(hit)
+                    cached_hits += 1
+                    continue
+
             try:
                 coordinates = get_coordinates(row["stadium"], row["country"])
             except KeyError as e:
@@ -126,9 +160,6 @@ class Pipeline:
             lat, long = coordinates
 
             POINT = ms.Point(lat, long)
-            # station = ms.stations.nearby(POINT, limit=1).index[0]
-            
-            #Forslag: legge til dette og fjerne linja over slik at vi ikke får index error hvis meteostat ikke returner en værstasjon
             stations = ms.stations.nearby(POINT, limit=1)
             
             if stations.empty:
@@ -136,27 +167,24 @@ class Pipeline:
                 continue   
 
             station = stations.index[0] 
-            #Forslag slutt
             
             match_date =  datetime.strptime(row["match_date"], "%Y-%m-%d")
-            start = match_date + timedelta(hours=12)
+            start = match_date + timedelta(hours=0)
             end = match_date + timedelta(hours=24)
 
             w = ms.hourly(station, start, end).fetch()
             if w is None: # Meaning the weather station has no data for that time-slot
-                # TODO: Figure out if we should log it or quarantine it?
+                logger.info(f"No data for weather was able to be retrieved between {start} and {end} for {station}.")
                 continue
 
             w["match_id"] = row["match_id"]
-            weather.append(w)
+            weather.append(w.reset_index())
 
-        weather = pd.concat(weather).reset_index()
+        weather = pd.concat(weather)
         weather["time"] = pd.to_datetime(weather["time"], utc=True)
         weather_df = self.spark.createDataFrame(weather)
-        weather_df = weather_df.withColumn("ingest_date", to_date(current_timestamp()))
-        weather_df = weather_df.withColumn("ingest_time", current_timestamp())
 
-        logger.info(f"Finished fetching weather data. \n - Created DataFrame with size {weather_df.count()}.")
+        logger.info(f"Finished fetching weather data. \n - Created DataFrame with size {weather_df.count()}. Number of hits in cache: {cached_hits}.")
         return weather_df
 
 
@@ -172,31 +200,31 @@ class Pipeline:
             case "events":
                 df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/events", partitionBy="ingest_date")
             case "weather":
-                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/meteostat", partitionBy="ingest_date")
+                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/meteostat")
             case "quarantine":
-                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/quarantine", partitionBy="ingest_date")
+                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/quarantine")
 
-        logger.info(f"Successfully created Parquet-files for {category}.")
+        logger.info(f"Successfully created Parquet-files for {category} for bronze layer.")
     #endregion
 
     #region Silver Layer
     
-    def load_silver_input(self, category: str):
+    def load_parquet(self, category: str):
+        """Loading parquet data."""
         logger.info(f"Loading Bronze data for {category}.")
 
         if category == "weather":
             df = self.spark.read.parquet(f"{self.bronze_dir}/meteostat")
         else:
             df = self.spark.read.parquet(f"{self.bronze_dir}/statsbomb/{category}")
-
-        latest_ingest_date = df.agg(spark_max("ingest_date")).first()[0]
-
-        df = df.filter(col("ingest_date") == latest_ingest_date)
-
+            latest_ingest_date = df.agg(spark_max("ingest_date")).first()[0]
+            df = df.filter(col("ingest_date") == latest_ingest_date)
+        
         return df
 
 
-    def validate_matches(self, laliga_matches: DataFrame):
+    def validate_matches(self, matches_df: DataFrame):
+        """Validating matches based on ... TODO: fyll inn Emil"""
         logger.info("Validating La Liga matches.")
 
         # Validation rules
@@ -212,17 +240,17 @@ class Pipeline:
             (col("away_score") < 0)
         )
 
-        duplicate_match_ids = (laliga_matches.groupBy("match_id").count().filter(col("count") > 1).select("match_id"))
+        duplicate_match_ids = (matches_df.groupBy("match_id").count().filter(col("count") > 1).select("match_id"))
 
         # Data quality before cleaning
-        logger.info(f"Matches before cleaning: {laliga_matches.count()}")
-        logger.info(f"Unique matches before cleaning: {laliga_matches.select('match_id').distinct().count()}")
+        logger.info(f"Matches before cleaning: {matches_df.count()}")
+        logger.info(f"Unique matches before cleaning: {matches_df.select('match_id').distinct().count()}")
         logger.info(f"Duplicate match ids: {duplicate_match_ids.count()}")
-        logger.info(f"Invalid matches: {laliga_matches.filter(invalid_match).count()}")
+        logger.info(f"Invalid matches: {matches_df.filter(invalid_match).count()}")
 
         # Validation and quarantine
-        quarantine_matches = laliga_matches.filter(invalid_match)
-        valid_matches = laliga_matches.filter(~invalid_match)
+        quarantine_matches = matches_df.filter(invalid_match)
+        valid_matches = matches_df.filter(~invalid_match)
 
         duplicate_matches = valid_matches.join(
             duplicate_match_ids,
@@ -247,6 +275,7 @@ class Pipeline:
 
 
     def transform_matches(self, valid_matches: DataFrame):
+        """TODO: Fyll inn Emil"""
         logger.info("Transforming La Liga matches.")
 
         silver_matches = valid_matches.select(
@@ -272,6 +301,7 @@ class Pipeline:
 
 
     def validate_events(self, laliga_events: DataFrame, silver_matches: DataFrame):
+        """TODO: Fyll inn Emil"""
         logger.info("Validating La Liga events.")
 
         # Validation rules
@@ -334,6 +364,7 @@ class Pipeline:
 
 
     def transform_events(self, valid_events: DataFrame):
+        """TODO: Fyll inn Emil"""
         logger.info("Transforming La Liga events.")
 
         silver_events = valid_events.select(
@@ -356,6 +387,7 @@ class Pipeline:
 
 
     def validate_weather(self, laliga_weather: DataFrame, silver_matches: DataFrame):
+        """TODO: Emil input"""
         logger.info("Validating La Liga weather data.")
 
         weather_columns = ["temp", "rhum", "prcp", "wspd"]
