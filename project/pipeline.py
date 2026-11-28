@@ -180,7 +180,7 @@ class Pipeline:
             w["match_id"] = row["match_id"]
             weather.append(w.reset_index())
 
-        weather = pd.concat(weather)
+        weather = pd.concat(weather, ignore_index=True)
         weather["time"] = pd.to_datetime(weather["time"], utc=True)
         weather_df = self.spark.createDataFrame(weather)
 
