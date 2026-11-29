@@ -102,7 +102,7 @@ class Pipeline:
             case _:
                 raise ValueError(f"Unknown category: {category}")
 
-        df = df.withColumn("ingest_date", to_date(current_timestamp()))
+        # df = df.withColumn("ingest_date", to_date(current_timestamp()))
         df = df.withColumn("ingest_time", current_timestamp())
 
         logger.info(f"Dataframe successfully created.")
@@ -204,7 +204,6 @@ class Pipeline:
             weather[column] = weather[column].astype("Float64")
 
         weather_df = self.spark.createDataFrame(weather)
-        weather_df = weather_df.withColumn("ingest_date", to_date(current_timestamp()))
         weather_df = weather_df.withColumn("ingest_time", current_timestamp())
 
         logger.info(f"Finished fetching weather data. \n - Created DataFrame with size {weather_df.count()}. Number of hits in cache: {cached_hits}.")
@@ -217,11 +216,11 @@ class Pipeline:
 
         match category:
             case "competitions":
-                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/competitions", partitionBy="ingest_date")
+                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/competitions")
             case "matches":
-                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/matches", partitionBy="ingest_date")
+                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/matches")
             case "events":
-                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/events", partitionBy="ingest_date")
+                df.write.mode("overwrite").parquet(f"{self.bronze_dir}/statsbomb/events")
             case "weather":
                 df.write.mode("overwrite").parquet(f"{self.bronze_dir}/meteostat")
             case "quarantine":
@@ -239,8 +238,8 @@ class Pipeline:
             df = self.spark.read.parquet(f"{self.bronze_dir}/meteostat")
         else:
             df = self.spark.read.parquet(f"{self.bronze_dir}/statsbomb/{category}")
-            latest_ingest_date = df.agg(spark_max("ingest_date")).first()[0]
-            df = df.filter(col("ingest_date") == latest_ingest_date)
+            # latest_ingest_date = df.agg(spark_max("ingest_date")).first()[0]
+            # df = df.filter(col("ingest_date") == latest_ingest_date)
 
         return df
 
