@@ -3,8 +3,6 @@ name: DAT535 — Dev Pipeline
 on:
   push:
     branches: [dev]
-  pull_request:
-    branches: [dev]
   workflow_dispatch:
 
 jobs:
@@ -14,32 +12,39 @@ jobs:
     environment: dev
     env:
       DAT535_ENV: dev
-      SPARK_HOME: /opt/spark
-      JAVA_HOME: /usr/lib/jvm/java-8-openjdk-amd64
-
+      JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+      STATSBOMB_DATA_DIR: /home/ubuntu/group1/open-data
+      DAT535_OUTPUT_DIR: /home/ubuntu/football-data/dev
+      COORDINATES_CACHE_PATH: /home/ubuntu/group1/project/data/stadium_coordinates.json
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Resolve output directory
-        id: output-dir
-        # Persistent, non-tmp path: survives runner reboots/tmpfiles cleanup, unlike /tmp
-        run: echo "dir=$HOME/spark-lab-data/dev" >> "$GITHUB_OUTPUT"
-
-      - name: Run Lab 2 & Lab 3 Pipelines
-        env:
-          DAT535_OUTPUT_DIR: ${{ steps.output-dir.outputs.dir }}
+      - name: Install dependencies
+        working-directory: project
         run: |
-          source ~/spark-env/bin/activate
-          mkdir -p "$DAT535_OUTPUT_DIR"
-          
-          echo "=== Running Dev Pipeline ==="
-          python $GITHUB_WORKSPACE/run_pipeline.py all
+          source ~/football-env/bin/activate
+          python -m pip install -r requirements.txt
 
-      - name: Upload Dev artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: dev-outputs-${{ github.run_number }}
-          path: ${{ steps.output-dir.outputs.dir }}/
-          retention-days: 7
-          if-no-files-found: ignore
+      - name: Update Statsbomb data
+        working-directory: /home/ubuntu/group1/open-data
+        run: git pull --ff-only
+
+      - name: Run Football Pipeline
+        working-directory: project
+        run: |
+          source ~/football-env/bin/activate
+          unset SPARK_HOME
+
+          echo "=== Running Dev Pipeline ==="
+          python main.py
+
+      - name: Write pipeline summary
+        if: always()
+        run: |
+          echo "## Football Data Pipeline" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Environment: $DAT535_ENV" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: ${{ github.ref_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Run: ${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Status: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Output directory: $DAT535_OUTPUT_DIR" >> "$GITHUB_STEP_SUMMARY"
