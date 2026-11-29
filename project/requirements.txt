@@ -4,3 +4,4 @@ meteostat
 regex
 pyspark
 geopy
+pyarrow

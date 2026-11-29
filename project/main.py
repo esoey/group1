@@ -66,7 +66,10 @@ def silver():
     )
 
     print("Validating matches.")
-    valid_matches, quarantine_matches = pipeline.validate_matches(laliga_matches)
+    invalid_match, duplicate_match_ids = pipeline.validate_matches(laliga_matches)
+
+    print("Quarantining matches.")
+    valid_matches, quarantine_matches = pipeline.quarantine_matches(laliga_matches, invalid_match, duplicate_match_ids)
 
     print("Transforming matches.")
     silver_matches = pipeline.transform_matches(valid_matches)
@@ -82,9 +85,10 @@ def silver():
     )
 
     print("Validating events.")
-    valid_events, quarantine_events = pipeline.validate_events(
-        laliga_events, silver_matches
-    )
+    invalid_event, duplicate_event_ids = pipeline.validate_events(laliga_events)
+
+    print("Quarantining events.")
+    valid_events, quarantine_events = pipeline.quarantine_events(laliga_events, invalid_event, duplicate_event_ids, silver_matches)
 
     print("Transforming events.")
     silver_events = pipeline.transform_events(valid_events)
@@ -100,9 +104,10 @@ def silver():
     )
 
     print("Validating weather data.")
-    valid_weather, quarantine_weather = pipeline.validate_weather(
-        laliga_weather, silver_matches
-    )
+    invalid_weather, duplicate_weather = pipeline.validate_weather(laliga_weather)
+
+    print("Quarantining weather data.")
+    valid_weather, quarantine_weather = pipeline.quarantine_weather(laliga_weather, invalid_weather, duplicate_weather, silver_matches)
 
     print("Transforming weather data.")
     silver_weather = pipeline.transform_weather(
@@ -131,7 +136,7 @@ def silver():
     pipeline.save_silver_data(silver_weather, "weather")
     print("Finished saving data to Parquet for weather.")
 
-    # Save quarantined records
+    # save the quarantined records
     print("Saving quarantined matches to Parquet.")
     pipeline.save_silver_data(quarantine_matches, "quarantine/matches")
     print("Finished saving quarantined matches.")
@@ -149,12 +154,64 @@ def silver():
     print("="*60)
 #endregion
 
+
+#region Gold
+
+def gold():
+    print("="*60)
+    print("-"*3, " Gold Layer ", "-"*3)
+    print("="*60)
+
+    print("Loading Silver data.")
+    silver_matches = pipeline.load_gold_input("matches")
+    silver_events = pipeline.load_gold_input("events")
+
+    print("Creating match and team statistics.")
+    gold_match_stats = pipeline.create_match_stats(silver_matches, silver_events)
+
+    gold_team_stats = pipeline.create_team_stats(silver_matches, silver_events)
+
+    gold_match_stats = pipeline.categorize_match_result(gold_match_stats)
+    gold_match_stats = pipeline.categorize_weather(gold_match_stats)
+    gold_team_stats = pipeline.categorize_weather(gold_team_stats)
+
+    gold_datasets = {
+        "match_stats": gold_match_stats,
+        "team_stats": gold_team_stats
+    }
+
+    for weather in ["temperature", "humidity", "wind"]:
+        weather_category = f"{weather}_category"
+
+        gold_datasets[f"football_{weather}"] = (pipeline.aggregate_football_analytics(gold_team_stats, weather_category))
+
+        gold_datasets[f"outcome_{weather}"] = (pipeline.aggregate_match_outcomes(gold_match_stats, weather_category))
+
+        gold_datasets[f"referee_{weather}"] = (pipeline.aggregate_referee_decisions(gold_match_stats, weather_category))
+
+    gold_datasets["stadium_weather"] = (pipeline.aggregate_stadium_weather(silver_matches))
+
+    for name, df in gold_datasets.items():
+        print(f"Saving {name} to Parquet.")
+        pipeline.save_gold_data(df, name)
+
+    print("="*60)
+    print("Finished processing Gold Layer.")
+    print("="*60)
+
+#endregion
+
 def main():
     print("Initializing spark.")
-    spark = pipeline.create_spark_session()
+    pipeline.create_spark_session()
+
     try:
         bronze()
         silver()
-        # gold()
+        gold()
     finally:
-        spark.stop()
+        pipeline.stop_spark_session()
+
+
+if __name__ == "__main__":
+    main()

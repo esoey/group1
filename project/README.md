@@ -1,12 +1,55 @@
-## Football stats and historical weather data
+# Football Stats & Historical Weather Data
 
-This is a project about combining football stats with historical weather data to support several use cases. Suggested use cases below:
+## 1. Project Overview and Data Sources
+
+## 2. Architecture
+
+TODO: make image of architecture
+
+## 3. Local Setup and Execution
+
+## 4. Pipeline Outputs
+
+### Bronze Datasets
+
+|Dataset|Description|
+|------|-----|
+|statsbomb/competitions| bla bla bla |
+|statsbomb/matches| bla bla bla |
+|statsbomb/events| bla bla bla |
+|meteostat| bla bla bla |
+
+### Silver Datasets
+
+|Dataset|Description|
+|------|-----|
+|matches| bla bla bla |
+|events| bla bla bla |
+|weather| bla bla bla |
+|quarantine/events| bla bla bla |
+|quarantine/matches| bla bla bla |
+|quarantine/weather| bla bla bla |
 
 
-|Use Case|Target Audience|What should Gold show|
-|--------|---------------|---------------------|
-|Football Analytics|Trainer team and analytics|Pass accuracy in varied weather. Playstyle in varied weather. Pass length in varied weather.|
-|Match Outcome Analytics|Football Analytics|Goals and results in different weather conditions.|
-|Stadium Weather Analytics|Event Organizers & Stadium Operators|Which stadiums have the most challenging weather? Maybe bad for pitch with too much rain or too much sun?|
-|Potentially Stadium Attendance Analytics|Club, Stadium Owner, League|Does the attendance vary by weather?|
-|Referee Decisions Analytics|Referee comitee|Does different wheater effect number of yellow and red cards given? Will the referee give more cards in rainy wheater?|
+### Gold Datasets
+
+|Dataset|Description|
+|------|-----|
+|football_humidity| bla bla bla |
+|football_temperature| bla bla bla |
+|football_wind| bla bla bla |
+|match_stats| bla bla bla |
+|outcome_humidity| bla bla bla |
+|outcome_temperature| bla bla bla |
+|outcome_wind| bla bla bla |
+|referee_humidity| bla bla bla |
+|referee_temperature| bla bla bla |
+|referee_wind| bla bla bla |
+|stadium_weather| bla bla bla |
+|team_stats| bla bla bla |
+
+## 5. Cloud Deployment and Automation
+
+## 6. Verification and Monitoring
+
+## 7. Known Limitations
