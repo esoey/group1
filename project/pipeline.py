@@ -16,11 +16,8 @@ try:
     from pyspark.sql import DataFrame
     from pyspark.sql.functions import (
         col, lit, isnan, expr, when, count, sum as spark_sum, avg,
-        min as spark_min, max as spark_max, round as spark_round,
-        desc, asc, to_timestamp, to_date, hour, dayofweek,
-        lower, upper, trim, concat, coalesce, explode, split,
-        countDistinct, collect_list, first, input_file_name,
-        regexp_extract, current_timestamp
+        min as spark_min, max as spark_max, to_timestamp, to_date,
+        concat, coalesce, input_file_name, regexp_extract, current_timestamp
     )
     from pyspark.errors import AnalysisException
 
@@ -44,7 +41,7 @@ except ImportError as e:
     sys.exit(1)
 
 from pathlib import Path
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta
 
 from src.helper_functions import get_coordinates, get_paths, get_schema
 #endregion
@@ -248,10 +245,11 @@ class Pipeline:
 
 
     def validate_matches(self, matches_df: DataFrame):
-        """Validating matches based on ... TODO: fyll inn Emil"""
+        """Validating of match records, indentifying of duplicated match ids
+          and assessment of data quality before cleaning."""
         logger.info("Validating La Liga matches.")
 
-        # Validation rules
+        # validation rules
         invalid_match = (
             col("match_id").isNull() |
             col("kick_off").isNull() |
@@ -266,16 +264,24 @@ class Pipeline:
 
         duplicate_match_ids = (matches_df.groupBy("match_id").count().filter(col("count") > 1).select("match_id"))
 
-        # Data quality before cleaning
+        # data quality before cleaning
         logger.info(f"Matches before cleaning: {matches_df.count()}")
         logger.info(f"Unique matches before cleaning: {matches_df.select('match_id').distinct().count()}")
         logger.info(f"Duplicate match ids: {duplicate_match_ids.count()}")
         logger.info(f"Invalid matches: {matches_df.filter(invalid_match).count()}")
 
-        # Validation and quarantine
+        return invalid_match, duplicate_match_ids
+
+
+    def quarantine_matches(self, matches_df: DataFrame, invalid_match, duplicate_match_ids: DataFrame):
+        """Separation of valid matches from invalid and duplicate matches."""
+        logger.info("Quarantining invalid and duplicate matches.")
+
+        # separation of invalid and valid matches
         quarantine_matches = matches_df.filter(invalid_match)
         valid_matches = matches_df.filter(~invalid_match)
 
+        # quarantine the duplicate matches
         duplicate_matches = valid_matches.join(
             duplicate_match_ids,
             on="match_id",
@@ -290,7 +296,7 @@ class Pipeline:
             how="left_anti"
         )
 
-        # Data quality after validation
+        # data quality after cleaning
         logger.info(f"Invalid matches after cleaning: {valid_matches.filter(invalid_match).count()}")
         logger.info(f"Quarantined matches: {quarantine_matches.count()}")
         logger.info(f"Valid matches: {valid_matches.count()}")
@@ -299,7 +305,7 @@ class Pipeline:
 
 
     def transform_matches(self, valid_matches: DataFrame):
-        """TODO: Fyll inn Emil"""
+        """Selection of relevant match attributes."""
         logger.info("Transforming La Liga matches.")
 
         silver_matches = valid_matches.select(
@@ -316,7 +322,7 @@ class Pipeline:
             to_date("match_date").alias("match_date")
         )
 
-        # Data quality after cleaning
+        # data quality after cleaning
         logger.info(f"Matches after cleaning: {silver_matches.count()}")
         logger.info(f"Unique matches after cleaning: {silver_matches.select('match_id').distinct().count()}")
         logger.info(f"Duplicate match ids after cleaning: {silver_matches.groupBy('match_id').count().filter(col('count') > 1).count()}")
@@ -324,11 +330,12 @@ class Pipeline:
         return silver_matches
 
 
-    def validate_events(self, laliga_events: DataFrame, silver_matches: DataFrame):
-        """TODO: Fyll inn Emil"""
+    def validate_events(self, laliga_events: DataFrame):
+        """Validation of event records, indetifying of duplicate event ids
+        and data quality assessment before cleaning."""
         logger.info("Validating La Liga events.")
 
-        # Validation rules
+        # validation rules
         invalid_event = (
             col("id").isNull() |
             col("match_id").isNull() |
@@ -340,16 +347,24 @@ class Pipeline:
 
         duplicate_event_ids = (laliga_events.groupBy("id").count().filter(col("count") > 1).select("id"))
 
-        # Data quality before cleaning
+        # data quality before cleaning
         logger.info(f"Events before cleaning: {laliga_events.count()}")
         logger.info(f"Unique events before cleaning: {laliga_events.select('id').distinct().count()}")
         logger.info(f"Duplicate event ids: {duplicate_event_ids.count()}")
         logger.info(f"Invalid events: {laliga_events.filter(invalid_event).count()}")
 
-        # Validation and quarantine
+        return invalid_event, duplicate_event_ids
+
+
+    def quarantine_events(self, laliga_events: DataFrame, invalid_event, duplicate_event_ids: DataFrame, silver_matches: DataFrame):
+        """Separation of valid events from invalid, duplicates and orphan events."""
+        logger.info("Quarantining invalid, duplicate and orphan events.")
+
+        # separation of invalid and valid events
         quarantine_events = laliga_events.filter(invalid_event)
         valid_events = laliga_events.filter(~invalid_event)
 
+        # quarantine the duplicate events
         duplicate_events = valid_events.join(
             duplicate_event_ids,
             on="id",
@@ -364,7 +379,7 @@ class Pipeline:
             how="left_anti"
         )
 
-        # Events without a valid match
+        # events without a valid match
         orphan_events = valid_events.join(
             silver_matches.select("match_id"),
             on="match_id",
@@ -379,7 +394,7 @@ class Pipeline:
             how="left_semi"
         )
 
-        # Data quality after validation
+        # data quality after cleaning
         logger.info(f"Invalid events after cleaning: {valid_events.filter(invalid_event).count()}")
         logger.info(f"Quarantined events: {quarantine_events.count()}")
         logger.info(f"Valid events: {valid_events.count()}")
@@ -388,7 +403,7 @@ class Pipeline:
 
 
     def transform_events(self, valid_events: DataFrame):
-        """TODO: Fyll inn Emil"""
+        """Selection of relevant event attributes and data quality after cleaning."""
         logger.info("Transforming La Liga events.")
 
         silver_events = valid_events.select(
@@ -410,13 +425,13 @@ class Pipeline:
         return silver_events
 
 
-    def validate_weather(self, laliga_weather: DataFrame, silver_matches: DataFrame):
-        """TODO: Emil input"""
+    def validate_weather(self, laliga_weather: DataFrame):
+        """Define validation rules, identify duplicate weather keys and assessment of data quality before cleaning."""
         logger.info("Validating La Liga weather data.")
 
         weather_columns = ["temp", "rhum", "prcp", "wspd"]
 
-        # Validation rules
+        # validation rules
         invalid_temp = ~col("temp").between(-50, 60) & ~isnan(col("temp"))
         invalid_rhum = ~col("rhum").between(0, 100) & ~isnan(col("rhum"))
         invalid_prcp = col("prcp") < 0
@@ -433,14 +448,14 @@ class Pipeline:
 
         invalid_weather = coalesce(invalid_weather, lit(False))
 
-        # Check for duplicates
+        # checking for duplicates
         duplicate_weather = (
             laliga_weather.groupBy("match_id", "time")
             .count()
             .filter(col("count") > 1)
         )
 
-        # Data quality before cleaning
+        # data quality before cleaning
         logger.info(f"Weather observations (before cleaning): {laliga_weather.count()}")
         logger.info(f"Matches with weather (before cleaning): {laliga_weather.select('match_id').distinct().count()}")
         logger.info(f"Invalid weather observations (before cleaning): {laliga_weather.filter(invalid_weather).count()}")
@@ -450,11 +465,18 @@ class Pipeline:
             missing = laliga_weather.filter(col(column).isNull() | isnan(col(column))).count()
             logger.info(f"Missing values in {column}: {missing}")
 
-        # Validation and quarantine
+        return invalid_weather, duplicate_weather
+
+
+    def quarantine_weather(self, laliga_weather: DataFrame, invalid_weather, duplicate_weather: DataFrame, silver_matches: DataFrame):
+        """Separation of valid weather observations from invalid, duplicates and orphan observations."""
+        logger.info("Quarantining invalid, duplicate and orphaned weather observations.")
+
+        # separation of invalid and valid observations
         quarantine_weather = laliga_weather.filter(invalid_weather)
         valid_weather = laliga_weather.filter(~invalid_weather)
 
-        # Quarantine duplicate observations
+        # quarantine the duplicate observations
         duplicate_observations = valid_weather.join(
             duplicate_weather,
             on=["match_id", "time"],
@@ -469,7 +491,7 @@ class Pipeline:
             how="left_anti"
         )
 
-        # Quarantine observations without a valid match
+        # quarantine the observations without a valid match
         orphan_weather = valid_weather.join(
             silver_matches.select("match_id"),
             on="match_id",
@@ -484,7 +506,7 @@ class Pipeline:
             how="left_semi"
         )
 
-        # Data quality after validation
+        # data quality after cleaning
         logger.info(f"Invalid weather observations (after cleaning): {valid_weather.filter(invalid_weather).count()}")
         logger.info(f"Quarantined weather observations: {quarantine_weather.count()}")
         logger.info(f"Valid weather observations: {valid_weather.count()}")
@@ -493,42 +515,34 @@ class Pipeline:
 
 
     def transform_weather(self, valid_weather: DataFrame, silver_matches: DataFrame):
+        """Aggregate hourly weather observations at the match level.
+        Calculateions of average temperature, wind speed and humidity within
+        two hours after kickoff, as well as total precepitation within two
+        hours before and after kickoff.
+        """
         logger.info("Transforming weather data.")
 
         weather_columns = ["temp", "rhum", "prcp", "wspd"]
 
-        # Convert NaN to NULL
-        clean_weather = valid_weather.replace(
-            float("nan"), None, subset=weather_columns
-        )
+        # convert NaN to NULL
+        clean_weather = valid_weather.replace(float("nan"), None, subset=weather_columns)
 
-        # Combine match date and kick-off into a timestamp
-        match_times = silver_matches.select(
-            "match_id",
-            to_timestamp(
-                concat(col("match_date"), lit(" "), col("kick_off"))
-            ).alias("kickoff_time")
-        )
+        # combining match date and kick-off into a timestamp
+        match_times = silver_matches.select("match_id", to_timestamp(concat(col("match_date"), lit(" "), col("kick_off"))).alias("kickoff_time"))
 
-        # Join weather observations with match times
+        # join weather observations with match times
         weather_with_kickoff = clean_weather.join(
             match_times,
             on="match_id",
             how="inner"
         )
 
-        # Define time intervals
-        during_match = (
-            (col("time") >= col("kickoff_time")) &
-            (col("time") <= col("kickoff_time") + expr("INTERVAL 2 HOURS"))
-        )
+        # define time intervals
+        during_match = ((col("time") >= col("kickoff_time")) & (col("time") <= col("kickoff_time") + expr("INTERVAL 2 HOURS")))
 
-        rain_window = (
-            (col("time") >= col("kickoff_time") - expr("INTERVAL 2 HOURS")) &
-            (col("time") <= col("kickoff_time") + expr("INTERVAL 2 HOURS"))
-        )
+        rain_window = ((col("time") >= col("kickoff_time") - expr("INTERVAL 2 HOURS")) & (col("time") <= col("kickoff_time") + expr("INTERVAL 2 HOURS")))
 
-        # Aggregate weather observations per match
+        # aggregation of weather observations per match
         silver_weather = weather_with_kickoff.filter(rain_window).groupBy("match_id").agg(
             avg(when(during_match, col("temp"))).alias("avg_temp"),
             avg(when(during_match, col("rhum"))).alias("avg_rel_humidity"),
@@ -538,7 +552,7 @@ class Pipeline:
             count("prcp").alias("precipitation_observations")
         )
 
-        # Data quality after transformation
+        # data quality after transformation
         logger.info(f"Weather records (after cleaning): {silver_weather.count()}")
         logger.info(f"Unique match IDs (after cleaning): {silver_weather.select('match_id').distinct().count()}")
         logger.info(f"Duplicate match IDs (after cleaning): {silver_weather.groupBy('match_id').count().filter(col('count') > 1).count()}")
@@ -551,6 +565,7 @@ class Pipeline:
 
 
     def save_silver_data(self, df: DataFrame, category: str):
+        """Sace specific silver data to parquet."""
         logger.info(f"Writing Silver data to parquet for saving of {category}.")
 
         df.write.mode("overwrite").parquet(
@@ -563,6 +578,7 @@ class Pipeline:
     #region Gold Layer
 
     def load_gold_input(self, category: str):
+        """Load specified silver dataset for gold processing."""
         logger.info(f"Loading Silver data for {category}.")
 
         df = self.spark.read.parquet(f"{self.silver_dir}/{category}")
@@ -571,6 +587,7 @@ class Pipeline:
 
 
     def create_match_stats(self, silver_matches: DataFrame, silver_events: DataFrame):
+        """Aggregation of event stats per match and combine them with match and weather data"""
         logger.info("Creating Gold match statistics.")
 
         is_pass = col("event_type") == "Pass"
@@ -580,10 +597,7 @@ class Pipeline:
         pass_outcome = col("pass.outcome.name")
         card_type = col("foul_committed.card.name")
 
-        valid_pass = is_pass & (
-            pass_outcome.isNull() |
-            pass_outcome.isin("Out", "Incomplete", "Pass Offside")
-        )
+        valid_pass = is_pass & (pass_outcome.isNull() | pass_outcome.isin("Out", "Incomplete", "Pass Offside"))
 
         # aggregation of event stats per match
         match_stats = silver_events.groupBy("match_id").agg(
@@ -619,6 +633,7 @@ class Pipeline:
 
 
     def create_team_stats(self, silver_matches: DataFrame, silver_events: DataFrame):
+        """Aggregation of passing stats for a specific team per match and combine with match and weather data."""
         logger.info("Creating Gold team statistics.")
 
         is_pass = col("event_type") == "Pass"
@@ -642,16 +657,7 @@ class Pipeline:
 
         # combining the team stats with match and weather data
         gold_team_stats = team_stats.join(
-            silver_matches.select(
-                "match_id",
-                "season",
-                "match_date",
-                "stadium",
-                "avg_temp",
-                "avg_rel_humidity",
-                "avg_wind_speed",
-                "total_precipitation"
-            ),
+            silver_matches.select("match_id", "season", "match_date", "stadium", "avg_temp", "avg_rel_humidity", "avg_wind_speed", "total_precipitation"),
             on="match_id",
             how="left"
         )
@@ -660,6 +666,7 @@ class Pipeline:
 
 
     def categorize_weather(self, df: DataFrame):
+        """Using predefined tresholds to categorize temperature, humidity, and wind conditions."""
         logger.info("Categorizing weather conditions.")
 
         return df.withColumn("temperature_category", when(col("avg_temp") < 10, "Cold")
@@ -675,6 +682,9 @@ class Pipeline:
 
 
     def aggregate_football_analytics(self, df: DataFrame, weather_category: str):
+        """Aggregation of the team passing stats by weather categories.
+        Groups containing at least five matches are flagged as having a sufficient
+        sample size based on the treshold"""
         logger.info(f"Aggregating football analytics for {weather_category}.")
 
         return df.filter(col(weather_category).isNotNull()).groupBy("team", weather_category).agg(
@@ -688,6 +698,7 @@ class Pipeline:
 
 
     def categorize_match_result(self, df: DataFrame):
+        """Categorizes results into home wins, away wins, and draws."""
         logger.info("Categorizing match results.")
 
         return df.withColumn("match_result", when(col("home_score") > col("away_score"), "Home Win")
@@ -697,6 +708,7 @@ class Pipeline:
 
 
     def aggregate_match_outcomes(self, df: DataFrame, weather_category: str):
+        """Aggregations of scoring stats and match result distributions by each weather category."""
         logger.info(f"Aggregating match outcomes for {weather_category}.")
 
         return df.filter(col(weather_category).isNotNull()).groupBy(weather_category).agg(
@@ -713,6 +725,7 @@ class Pipeline:
 
 
     def aggregate_referee_decisions(self, df: DataFrame, weather_category: str):
+        """Aggregation of fouls and cards stats by weather category."""
         logger.info(f"Aggregating referee decisions for {weather_category}.")
 
         return df.filter(col(weather_category).isNotNull()).groupBy(weather_category).agg(
@@ -725,6 +738,9 @@ class Pipeline:
 
 
     def aggregate_stadium_weather(self, silver_matches: DataFrame):
+        """Aggregation of weather stats and data coverage per stadium.
+        Calculates the frequency of specific weather conditions based
+        on matches with available weather data."""
         logger.info("Aggregating stadium weather statistics.")
 
         stadium_weather = silver_matches.groupBy("stadium").agg(
@@ -763,6 +779,7 @@ class Pipeline:
 
 
     def save_gold_data(self, df: DataFrame, category: str):
+        """Saves the gold dataset as parquet files."""
         logger.info(f"Writing Gold data to Parquet for {category}.")
 
         df.write.mode("overwrite").parquet(f"{self.gold_dir}/{category}")

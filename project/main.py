@@ -66,7 +66,10 @@ def silver():
     )
 
     print("Validating matches.")
-    valid_matches, quarantine_matches = pipeline.validate_matches(laliga_matches)
+    invalid_match, duplicate_match_ids = pipeline.validate_matches(laliga_matches)
+
+    print("Quarantining matches.")
+    valid_matches, quarantine_matches = pipeline.quarantine_matches(laliga_matches, invalid_match, duplicate_match_ids)
 
     print("Transforming matches.")
     silver_matches = pipeline.transform_matches(valid_matches)
@@ -82,9 +85,10 @@ def silver():
     )
 
     print("Validating events.")
-    valid_events, quarantine_events = pipeline.validate_events(
-        laliga_events, silver_matches
-    )
+    invalid_event, duplicate_event_ids = pipeline.validate_events(laliga_events)
+
+    print("Quarantining events.")
+    valid_events, quarantine_events = pipeline.quarantine_events(laliga_events, invalid_event, duplicate_event_ids, silver_matches)
 
     print("Transforming events.")
     silver_events = pipeline.transform_events(valid_events)
@@ -100,9 +104,10 @@ def silver():
     )
 
     print("Validating weather data.")
-    valid_weather, quarantine_weather = pipeline.validate_weather(
-        laliga_weather, silver_matches
-    )
+    invalid_weather, duplicate_weather = pipeline.validate_weather(laliga_weather)
+
+    print("Quarantining weather data.")
+    valid_weather, quarantine_weather = pipeline.quarantine_weather(laliga_weather, invalid_weather, duplicate_weather, silver_matches)
 
     print("Transforming weather data.")
     silver_weather = pipeline.transform_weather(
@@ -131,7 +136,7 @@ def silver():
     pipeline.save_silver_data(silver_weather, "weather")
     print("Finished saving data to Parquet for weather.")
 
-    # Save quarantined records
+    # save the quarantined records
     print("Saving quarantined matches to Parquet.")
     pipeline.save_silver_data(quarantine_matches, "quarantine/matches")
     print("Finished saving quarantined matches.")
