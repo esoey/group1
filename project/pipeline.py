@@ -118,7 +118,7 @@ class Pipeline:
             return {}
 
        # preserve UTC timestamps when converting to Pandas
-        cached_pdf = cached.withColumn("time", col("time").cast("long")).drop("ingest_date", "ingest_time").toPandas()
+        cached_pdf = cached.withColumn("time", col("time").cast("long")).toPandas()
         cached_pdf["time"] = pd.to_datetime(cached_pdf["time"], unit="s", utc=True)
 
         logger.info(f"Loaded cached weather for {cached_pdf['match_id'].nunique()} matches.")
@@ -229,7 +229,6 @@ class Pipeline:
     #endregion
 
     #region Silver Layer
-
     def load_parquet(self, category: str):
         """Loading parquet data."""
         logger.info(f"Loading Bronze data for {category}.")
@@ -576,7 +575,6 @@ class Pipeline:
     #endregion
 
     #region Gold Layer
-
     def load_gold_input(self, category: str):
         """Load specified silver dataset for gold processing."""
         logger.info(f"Loading Silver data for {category}.")
