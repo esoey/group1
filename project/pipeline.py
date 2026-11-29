@@ -87,7 +87,7 @@ class Pipeline:
 
     #region Bronze Layer
     def ingest_data(self, category: str):
-        """a"""
+        """Ingesting data from Statsbomb's football data."""
         logger.info(f"Fetching data for {category}.")
 
         schema = get_schema(category)
@@ -102,7 +102,6 @@ class Pipeline:
             case _:
                 raise ValueError(f"Unknown category: {category}")
 
-        # df = df.withColumn("ingest_date", to_date(current_timestamp()))
         df = df.withColumn("ingest_time", current_timestamp())
 
         logger.info(f"Dataframe successfully created.")
@@ -238,8 +237,6 @@ class Pipeline:
             df = self.spark.read.parquet(f"{self.bronze_dir}/meteostat")
         else:
             df = self.spark.read.parquet(f"{self.bronze_dir}/statsbomb/{category}")
-            # latest_ingest_date = df.agg(spark_max("ingest_date")).first()[0]
-            # df = df.filter(col("ingest_date") == latest_ingest_date)
 
         return df
 
