@@ -143,6 +143,7 @@ class Pipeline:
         station_cache = {}
         weather_cache = self.load_weather_cache()
         cached_hits = 0
+        lookup_misses = 0
 
         for row in distinct_df.collect():
             if weather_cache is not None:
@@ -155,7 +156,7 @@ class Pipeline:
             try:
                 coordinates = get_coordinates(row["stadium"], row["country"])
             except KeyError as e:
-                logger.info(f"No stadium found for {row['stadium']} in {row['country']}.")
+                lookup_misses += 1
                 continue
             if coordinates is None:
                 continue
@@ -195,6 +196,7 @@ class Pipeline:
             w["time"] = pd.to_datetime(w["time"], utc=True)
             weather.append(w)
 
+        logger.info(f"Total number of missed hits for both cache and Geocoding: {lookup_misses}")
         weather = pd.concat(weather, ignore_index=True)
 
         # conversion of unsigned integers to Spark-compatible data types
