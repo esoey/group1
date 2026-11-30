@@ -104,7 +104,7 @@ class Pipeline:
 
         df = df.withColumn("ingest_time", current_timestamp())
 
-        logger.info(f"Dataframe successfully created.")
+        logger.info(f"Data successfully ingested to the pipeline for {category}.")
         return df
 
 
@@ -143,6 +143,7 @@ class Pipeline:
         weather_cache = self.load_weather_cache()
         cached_hits = 0
         lookup_misses = 0
+        no_data_counter = 0
 
         for row in distinct_df.collect():
             if weather_cache is not None:
@@ -170,7 +171,7 @@ class Pipeline:
             stations = station_cache[coordinates]
 
             if stations.empty:
-                logger.warning(f"No weather station found for {row['stadium']} in {row['country']}.")
+                lookup_misses += 1
                 continue
 
             match_date = datetime.strptime(row["match_date"], "%Y-%m-%d")
@@ -187,7 +188,7 @@ class Pipeline:
                     break
 
             if w is None or w.empty:
-                logger.info(f"No weather data found between {start} and {end}.")
+                no_data_counter += 1
                 continue
 
             w["match_id"] = row["match_id"]
@@ -195,7 +196,8 @@ class Pipeline:
             w["time"] = pd.to_datetime(w["time"], utc=True)
             weather.append(w)
 
-        logger.info(f"Total number of missed hits for both cache and Geocoding: {lookup_misses}")
+        logger.warning(f"Total number of missed hits for both cache and Geocoding: {lookup_misses}")
+        logger.warning(f"Total amount of empty hourly data at a weather station: {no_data_counter}")
         weather = pd.concat(weather, ignore_index=True)
 
         # conversion of unsigned integers to Spark-compatible data types
@@ -225,7 +227,7 @@ class Pipeline:
             case "quarantine":
                 df.write.mode("overwrite").parquet(f"{self.bronze_dir}/quarantine")
 
-        logger.info(f"Successfully created Parquet-files for {category} for bronze layer.")
+        logger.info(f"Finished saving data to Parquet for {category} with size {df.count()}.")
     #endregion
 
     #region Silver Layer
