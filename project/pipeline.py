@@ -104,7 +104,7 @@ class Pipeline:
 
         df = df.withColumn("ingest_time", current_timestamp())
 
-        logger.info(f"Dataframe successfully created.")
+        logger.info(f"Data successfully ingested to the pipeline for {category}.")
         return df
 
 
@@ -227,7 +227,7 @@ class Pipeline:
             case "quarantine":
                 df.write.mode("overwrite").parquet(f"{self.bronze_dir}/quarantine")
 
-        logger.info(f"Successfully created Parquet-files for {category} for bronze layer.")
+        logger.info(f"Finished saving data to Parquet for {category} with size {df.count()}.")
     #endregion
 
     #region Silver Layer
